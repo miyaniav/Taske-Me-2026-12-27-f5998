@@ -388,7 +388,7 @@ export const createExpressDashboardLink = onCall(
 );
 
 // ============================================================================
-// 2. DESTINATION CHARGE PAYMENT INTENT (NO on_behalf_of)
+// 2. PLATFORM CHARGE HELD FOR LATER TRANSFER (NO on_behalf_of)
 // ============================================================================
 export const createTaskPaymentIntent = onCall(
   { secrets: [stripeSecretKey] },
@@ -455,17 +455,12 @@ export const createTaskPaymentIntent = onCall(
       const platformFeeCents = Math.round(amountInCents * (feePercent / 100));
       const taskerNetCents = amountInCents - platformFeeCents;
 
-      // Destination Charge: funds routed to connected account, platform pays Stripe fees & losses
-      // Do NOT set on_behalf_of
+      // Keep the charge on the platform. The tasker's share is transferred only after completion.
       const paymentIntent = await withStripeRetry(() =>
         stripe.paymentIntents.create(
           {
             amount: amountInCents,
             currency: "usd",
-            application_fee_amount: platformFeeCents,
-            transfer_data: {
-              destination: String(tasker.stripeAccountId),
-            },
             automatic_payment_methods: { enabled: true },
             metadata: {
               taskId,
@@ -473,7 +468,7 @@ export const createTaskPaymentIntent = onCall(
               taskerId: assignedTaskerUid,
             },
           },
-          { idempotencyKey: `pi_dest_task_${taskId}_${amountInCents}_${platformFeeCents}` }
+          { idempotencyKey: `pi_platform_task_${taskId}_${amountInCents}_${platformFeeCents}` }
         )
       );
 
@@ -498,7 +493,7 @@ export const createTaskPaymentIntent = onCall(
 );
 
 // ============================================================================
-// 3. FINALIZE DESTINATION CHARGE RECORD (Admin confirmation; no separate transfer)
+// 3. TRANSFER TASKER SHARE AFTER TASK COMPLETION
 // ============================================================================
 export const releaseTaskerPayout = onCall(
   { secrets: [stripeSecretKey] },
@@ -539,26 +534,34 @@ export const releaseTaskerPayout = onCall(
 
     try {
       const stripe = getStripe();
-      // Under Destination Charges, Stripe creates the transfer automatically on charge capture
       const paymentIntent = await withStripeRetry(() =>
-        stripe.paymentIntents.retrieve(paymentIntentId, {
-          expand: ["latest_charge"],
-        })
+        stripe.paymentIntents.retrieve(paymentIntentId)
       );
-      const latestCharge = paymentIntent.latest_charge;
-      const chargeObj =
-        latestCharge && typeof latestCharge === "object" ? latestCharge : null;
-      const transferId =
-        typeof chargeObj?.transfer === "string"
-          ? chargeObj.transfer
-          : chargeObj?.transfer?.id ?? "";
-
-      if (!transferId) {
+      if (paymentIntent.status !== "succeeded") {
         throw new HttpsError(
           "failed-precondition",
-          "Destination charge transfer has not posted yet."
+          "The task payment has not succeeded yet."
         );
       }
+
+      const stripeAccountId = String(
+        (await db.collection("taskerProfiles").doc(String(task.assignedTaskerUid ?? "")).get()).data()?.stripeAccountId ?? ""
+      );
+      if (!stripeAccountId) {
+        throw new HttpsError("failed-precondition", "The tasker has no connected Stripe account.");
+      }
+      const transferId = (await withStripeRetry(() =>
+        stripe.transfers.create(
+          {
+            amount: Number(task.taskerNetCents ?? 0),
+            currency: paymentIntent.currency,
+            destination: stripeAccountId,
+            source_transaction: typeof paymentIntent.latest_charge === "string" ? paymentIntent.latest_charge : undefined,
+            metadata: { taskId },
+          },
+          { idempotencyKey: `task_transfer_${taskId}` }
+        )
+      )).id;
 
       const batch = db.batch();
       batch.update(taskRef, {
@@ -596,7 +599,7 @@ export const releaseTaskerPayout = onCall(
 );
 
 // ============================================================================
-// 4. REFUND DESTINATION CHARGE (reverse_transfer: true)
+// 4. REFUND PLATFORM CHARGE
 // ============================================================================
 export const refundTaskPayment = onCall(
   { secrets: [stripeSecretKey] },
@@ -617,7 +620,6 @@ export const refundTaskPayment = onCall(
       typeof payload.reason === "string" && payload.reason.trim()
         ? payload.reason.trim().slice(0, 240)
         : "Admin dispute refund";
-    const refundApplicationFee = payload.refundApplicationFee === true;
 
     const taskRef = db.collection("tasks").doc(taskId);
     const taskDoc = await taskRef.get();
@@ -640,13 +642,10 @@ export const refundTaskPayment = onCall(
 
     try {
       const stripe = getStripe();
-      // Recover the connected account's share with reverse_transfer: true
       const refund = await withStripeRetry(() =>
         stripe.refunds.create(
           {
             payment_intent: paymentIntentId,
-            reverse_transfer: true,
-            refund_application_fee: refundApplicationFee,
             metadata: { taskId, adminReason: reason, refundedByAdmin: request.auth!.uid },
           },
           { idempotencyKey: `refund_dest_task_${taskId}` }
