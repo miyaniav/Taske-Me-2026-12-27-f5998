@@ -390,6 +390,51 @@ export const createExpressDashboardLink = onCall(
 // ============================================================================
 // 2. PLATFORM CHARGE HELD FOR LATER TRANSFER (NO on_behalf_of)
 // ============================================================================
+export const createTaskCheckoutSession = onCall(
+  { secrets: [stripeSecretKey] },
+  async (request) => {
+    if (!request.auth) throw new HttpsError("unauthenticated", "User must be logged in.");
+    const data = (request.data ?? {}) as { taskId?: unknown; offerId?: unknown };
+    const taskId = assertValidId(data.taskId, "taskId");
+    const offerId = assertValidId(data.offerId, "offerId");
+    const taskRef = db.collection("tasks").doc(taskId);
+    const [taskSnap, offerSnap] = await Promise.all([
+      taskRef.get(), taskRef.collection("offers").doc(offerId).get(),
+    ]);
+    const task = taskSnap.data();
+    const offer = offerSnap.data();
+    if (!task || !offer) throw new HttpsError("not-found", "Task or offer not found.");
+    if (task.posterUid !== request.auth.uid) throw new HttpsError("permission-denied", "Only the task Poster can fund this task.");
+    if (task.paymentStatus === "escrow_held" || task.paymentStatus === "paid") throw new HttpsError("failed-precondition", "This task has already been funded.");
+    const taskerUid = assertValidId(offer.taskerUid, "offer tasker UID");
+    const amount = Number(offer.amount);
+    if (!Number.isFinite(amount) || amount < 10 || amount > 50000) throw new HttpsError("failed-precondition", "Invalid offer amount.");
+    const taskerSnap = await db.collection("taskerProfiles").doc(taskerUid).get();
+    const accountId = String(taskerSnap.data()?.stripeAccountId ?? "");
+    if (!accountId) throw new HttpsError("failed-precondition", "The tasker must connect Stripe before funding.");
+    try {
+      const stripe = getStripe();
+      const readiness = await syncAccountFromStripeV2(stripe, accountId, taskerUid);
+      if (readiness.stripeTransfersStatus !== "active") throw new HttpsError("failed-precondition", "The tasker must finish Stripe onboarding.");
+      const cents = Math.round(amount * 100);
+      const feePercent = Math.min(50, Math.max(0, Number((await db.collection("settings").doc("marketplace").get()).data()?.platformFeePercent ?? 15)));
+      const fee = Math.round(cents * feePercent / 100);
+      const origin = sanitizeBaseUrl(appBaseUrl.value());
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: cents, product_data: { name: `Task: ${String(task.title ?? "Marketplace task").slice(0, 100)}` } } }],
+        success_url: `${origin}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/?checkout=cancelled`,
+        metadata: { taskId, offerId, taskerUid, taskerName: String(offer.taskerName ?? "Tasker").slice(0, 80), platformFeeCents: String(fee), taskerNetCents: String(cents - fee) },
+        integration_identifier: `taskme_${Math.random().toString(36).slice(2, 10)}`,
+      });
+      if (!session.url) throw new HttpsError("internal", "Stripe did not return a checkout URL.");
+      await taskRef.update({ paymentStatus: "pending_payment", paymentCheckoutSessionId: session.id, updatedAt: FieldValue.serverTimestamp() });
+      return { url: session.url };
+    } catch (err) { throw mapStripeCallableError(err, "createTaskCheckoutSession"); }
+  }
+);
+
 export const createTaskPaymentIntent = onCall(
   { secrets: [stripeSecretKey] },
   async (request) => {
@@ -801,6 +846,30 @@ export const stripeWebhook = onRequest(
 
     try {
       switch (event.type) {
+        case "checkout.session.completed":
+        case "checkout.session.async_payment_succeeded": {
+          const session = event.data.object as Stripe.Checkout.Session;
+          const taskId = session.metadata?.taskId;
+          if (session.payment_status !== "unpaid" && taskId && ID_PATTERN.test(taskId)) {
+            const taskRef = db.collection("tasks").doc(taskId);
+            const taskSnap = await taskRef.get();
+            if (taskSnap.exists && taskSnap.data()?.paymentStatus !== "refunded") {
+              await taskRef.update({
+                assignedTaskerUid: session.metadata?.taskerUid ?? "",
+                assignedTaskerName: session.metadata?.taskerName ?? "Tasker",
+                escrowAmount: (session.amount_total ?? 0) / 100,
+                paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : "",
+                paymentStatus: "escrow_held",
+                escrowStatus: "held",
+                platformFeeCents: Number(session.metadata?.platformFeeCents ?? 0),
+                taskerNetCents: Number(session.metadata?.taskerNetCents ?? 0),
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+          }
+          break;
+        }
+
         case "payment_intent.succeeded": {
           const pi = event.data.object as Stripe.PaymentIntent;
           const taskId = pi.metadata?.taskId;

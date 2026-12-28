@@ -25,7 +25,6 @@ import {
 import { auth } from './lib/firebase';
 import {
   DEFAULT_TASKS_PAGE_SIZE,
-  acceptCloudOfferIntoEscrow,
   checkIsAdmin,
   createCloudTask,
   fetchBusinessProfile,
@@ -39,7 +38,7 @@ import {
   subscribeToMyPostedTasks,
   subscribeToOpenCloudTasks,
 } from './services/taskMeCloud';
-import { syncConnectAccountStatus } from './services/stripeFunctions';
+import { createTaskCheckout, syncConnectAccountStatus } from './services/stripeFunctions';
 import Navbar from './components/Navbar';
 import TaskMap from './components/TaskMap';
 import TaskDetailModal from './components/TaskDetailModal';
@@ -767,13 +766,8 @@ export default function App() {
         openAuthPage('poster');
         return;
       }
-      await acceptCloudOfferIntoEscrow(
-        task.id,
-        firebaseUser.uid,
-        posterProfile.displayName,
-        offer
-      );
-      showToast(`$${offer.amount} held in Task Me Escrow for ${offer.taskerName}.`);
+      const checkoutUrl = await createTaskCheckout(task.id, offer.id);
+      window.location.assign(checkoutUrl);
       return;
     }
 

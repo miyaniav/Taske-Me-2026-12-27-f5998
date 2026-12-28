@@ -34,6 +34,18 @@ export interface RefundPaymentResponse {
   refundId: string;
 }
 
+export async function createTaskCheckout(taskId: string, offerId: string): Promise<string> {
+  const fn = httpsCallable<{ taskId: string; offerId: string }, { url: string }>(
+    functions,
+    'createTaskCheckoutSession'
+  );
+  const result = await fn({ taskId, offerId });
+  if (!result.data?.url || !isSafeHttpsUrl(result.data.url)) {
+    throw new Error('Stripe returned an invalid checkout URL.');
+  }
+  return result.data.url;
+}
+
 function formatCallableError(fnName: string, err: unknown): Error {
   const code =
     err && typeof err === 'object' && 'code' in err
