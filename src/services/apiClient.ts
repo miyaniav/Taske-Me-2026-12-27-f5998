@@ -56,5 +56,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     );
   }
 
+  if (payload === null || typeof payload !== 'object') {
+    throw new ApiRequestError(
+      response.status,
+      `The server returned an empty or invalid response for ${path}.`,
+      'INVALID_RESPONSE'
+    );
+  }
+
   return payload as T;
 }

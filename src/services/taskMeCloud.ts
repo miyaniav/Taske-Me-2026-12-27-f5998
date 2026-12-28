@@ -147,7 +147,7 @@ export async function fetchPosterProfile(_uid: string): Promise<PosterProfile | 
   const data = await apiRequest<{ profile: PosterProfile | null }>('/api/profiles/poster', {
     requireAuth: true,
   });
-  return data.profile;
+  return data?.profile ?? null;
 }
 
 export async function savePosterProfile(
@@ -166,6 +166,7 @@ export async function savePosterProfile(
     body: input,
     requireAuth: true,
   });
+  if (!data?.profile) throw new Error('The server did not return the saved Poster profile.');
   return data.profile;
 }
 
@@ -176,7 +177,7 @@ export async function fetchTaskerProfile(uid: string, isSelf = false): Promise<T
   const data = await apiRequest<{ profile: TaskerProfileCloud | null }>(endpoint, {
     requireAuth: true,
   });
-  return data.profile;
+  return data?.profile ?? null;
 }
 
 export async function saveTaskerProfile(
@@ -201,6 +202,7 @@ export async function saveTaskerProfile(
     body: input,
     requireAuth: true,
   });
+  if (!data?.profile) throw new Error('The server did not return the saved Tasker profile.');
   return data.profile;
 }
 
@@ -208,7 +210,7 @@ export async function fetchBusinessProfile(): Promise<BusinessProfile | null> {
   const data = await apiRequest<{ profile: BusinessProfile | null }>('/api/profiles/business', {
     requireAuth: true,
   });
-  return data.profile;
+  return data?.profile ?? null;
 }
 
 export async function saveBusinessProfile(input: {
@@ -225,6 +227,7 @@ export async function saveBusinessProfile(input: {
     body: input,
     requireAuth: true,
   });
+  if (!data?.profile) throw new Error('The server did not return the saved Business profile.');
   return data.profile;
 }
 
