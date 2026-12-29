@@ -247,10 +247,12 @@ export const createConnectOnboardingLink = onCall(
                 country: "us",
                 business_details: {
                   registered_name: displayName,
-                  website: PLATFORM_WEBSITE,
                 },
               },
               defaults: {
+                profile: {
+                  business_url: PLATFORM_WEBSITE,
+                },
                 responsibilities: {
                   fees_collector: "application",
                   losses_collector: "application",
@@ -269,8 +271,8 @@ export const createConnectOnboardingLink = onCall(
                 firebaseUid: targetUserId,
                 platform: "miyaniavlabor",
               },
-            } as unknown as Parameters<typeof stripe.v2.core.accounts.create>[0],
-            { idempotencyKey: `acct_v2_create_${targetUserId}` }
+            },
+            { idempotencyKey: `acct_v2_create_${targetUserId}_v2` }
           )
         );
 
@@ -293,12 +295,11 @@ export const createConnectOnboardingLink = onCall(
           use_case: {
             type: "account_onboarding",
             account_onboarding: {
-              configurations: ["recipient"],
               refresh_url: `${origin}${safeRefreshPath}`,
               return_url: `${origin}${safeReturnPath}`,
             },
           },
-        } as unknown as Parameters<typeof stripe.v2.core.accountLinks.create>[0])
+        })
       );
 
       // Single-use URL returned strictly for immediate redirect; never stored or emailed
@@ -378,7 +379,7 @@ export const createExpressDashboardLink = onCall(
           use_case: {
             type: "account_dashboard",
           },
-        } as unknown as Parameters<typeof stripe.v2.core.accountLinks.create>[0])
+        })
       );
       return { url: link.url };
     } catch (err) {
